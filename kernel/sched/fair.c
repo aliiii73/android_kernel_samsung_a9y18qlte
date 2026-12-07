@@ -778,7 +778,7 @@ int sched_proc_update_handler(struct ctl_table *table, int write,
 	if (ret || !write)
 		return ret;
 
-	(normalized_sysctl_sched_base_slice = sysctl_sched_base_slice / factor);
+	normalized_sysctl_sched_base_slice = sysctl_sched_base_slice / factor;
 
 	return 0;
 }
@@ -798,7 +798,7 @@ static inline u64 calc_delta_fair(u64 delta, struct sched_entity *se)
 /*
  * EEVDF uses a per-entity request slice instead of the CFS latency period.
  */
-static u64 sched_slice(struct cfs_rq *cfs_rq, struct sched_entity *se)
+static u64 sched_slice(struct sched_entity *se)
 {
 	return se->slice ? se->slice : sysctl_sched_base_slice;
 }
@@ -4177,7 +4177,7 @@ static void check_spread(struct cfs_rq *cfs_rq, struct sched_entity *se)
 	if (d < 0)
 		d = -d;
 
-	if (d > 3*sysctl_sched_base_slice)
+	if (d > 3 * (6 * NSEC_PER_MSEC))
 		schedstat_inc(cfs_rq->nr_spread_over);
 #endif
 }
@@ -5340,7 +5340,7 @@ static void hrtick_start_fair(struct rq *rq, struct task_struct *p)
 	SCHED_WARN_ON(task_rq(p) != rq);
 
 	if (rq->cfs.h_nr_running > 1) {
-		u64 slice = sched_slice(cfs_rq, se);
+		u64 slice = sched_slice(se);
 		u64 ran = se->sum_exec_runtime - se->prev_sum_exec_runtime;
 		s64 delta = slice - ran;
 
@@ -12454,7 +12454,7 @@ static unsigned int get_rr_interval_fair(struct rq *rq, struct task_struct *task
 	 * idle runqueue:
 	 */
 	if (rq->cfs.load.weight)
-		rr_interval = NS_TO_JIFFIES(sched_slice(cfs_rq_of(se), se));
+		rr_interval = NS_TO_JIFFIES(sched_slice(se));
 
 	return rr_interval;
 }
