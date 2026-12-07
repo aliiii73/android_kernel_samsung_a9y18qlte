@@ -783,7 +783,7 @@ static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
 	if (!se) {
 		se = __pick_first_entity(cfs_rq);
 		if (se)
-			pr_err_ratelimited("EEVDF: no eligible entity, using leftmost fallback\\n");
+			pr_err_ratelimited("EEVDF: no eligible entity, using leftmost fallback\n");
 	}
 	return se;
 }
