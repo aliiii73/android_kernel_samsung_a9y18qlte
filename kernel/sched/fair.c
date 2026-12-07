@@ -4436,19 +4436,16 @@ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 }
 
 /*
- * Pick the next process, keeping these things in mind, in this order:
- * 1) keep things fair between processes/task groups
- * 2) pick the "next" process, since someone really wants that to run
- * 3) pick the "last" process, for cache locality
- * 4) do not run the "skip" process, if something else is available
+ * EEVDF is the sole fair-entity selection policy:
+ * choose the eligible entity with the earliest virtual deadline.
+ *
+ * Keep the legacy function signature for the surrounding 4.19 fair-class
+ * call sites, but do not let CFS buddy heuristics override EEVDF ordering.
  */
 static struct sched_entity *
 pick_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *curr)
 {
 	(void)curr;
-	if (sched_feat(NEXT_BUDDY) && cfs_rq->next &&
-	    entity_eligible(cfs_rq, cfs_rq->next))
-		return cfs_rq->next;
 	return pick_eevdf(cfs_rq);
 }
 
