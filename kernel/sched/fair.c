@@ -22,6 +22,8 @@
  */
 #include "sched.h"
 
+#include <linux/rbtree_augmented.h>
+
 #include <trace/events/sched.h>
 
 #include "walt.h"
