@@ -745,12 +745,7 @@ static struct sched_entity *__pick_eevdf(struct cfs_rq *cfs_rq)
 
 static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
 {
-	struct sched_entity *se;
-#ifdef CONFIG_SCHED_DEBUG
-	/* Debug-only proof that the EEVDF selection path is being executed. */
-	cfs_rq->eevdf_pick_count++;
-#endif
-	se = __pick_eevdf(cfs_rq);
+	return __pick_eevdf(cfs_rq);
 	if (!se) {
 		se = __pick_first_entity(cfs_rq);
 		if (se)
@@ -8055,35 +8050,16 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	struct task_struct *curr = rq->curr;
 	struct sched_entity *se = &curr->se, *pse = &p->se;
 	struct cfs_rq *cfs_rq = task_cfs_rq(curr);
-	int scale = cfs_rq->nr_running > 1;
-	int next_buddy_marked = 0;
 
 	if (unlikely(se == pse))
 		return;
 
-	/*
-	 * This is possible from callers such as attach_tasks(), in which we
-	 * unconditionally check_prempt_curr() after an enqueue (which may have
-	 * lead to a throttle).  This both saves work and prevents false
-	 * next-buddy nomination below.
-	 */
 	if (unlikely(throttled_hierarchy(cfs_rq_of(pse))))
 		return;
 
-	if (sched_feat(NEXT_BUDDY) && scale && !(wake_flags & WF_FORK)) {
-		set_next_buddy(pse);
-		next_buddy_marked = 1;
-	}
-
 	/*
-	 * We can come here with TIF_NEED_RESCHED already set from new task
-	 * wake up path.
-	 *
-	 * Note: this also catches the edge-case of curr being in a throttled
-	 * group (e.g. via set_curr_task), since update_curr() (in the
-	 * enqueue of curr) will have resulted in resched being set.  This
-	 * prevents us from potentially nominating it as a false LAST_BUDDY
-	 * below.
+	 * A wakeup may arrive after another path has already requested
+	 * rescheduling. Do not repeat the preemption decision in that case.
 	 */
 	if (test_tsk_need_resched(curr))
 		return;
@@ -8101,40 +8077,23 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 		return;
 
 	find_matching_se(&se, &pse);
-	update_curr(cfs_rq_of(se));
 	BUG_ON(!pse);
-	if (entity_eligible(cfs_rq_of(se), pse) &&
-	    (!entity_eligible(cfs_rq_of(se), se) ||
-	     (s64)(pse->deadline - se->deadline) < 0)) {
-		/*
-		 * Bias pick_next to pick the sched entity that is
-		 * triggering this preemption.
-		 */
-		if (!next_buddy_marked)
-			set_next_buddy(pse);
+	cfs_rq = cfs_rq_of(se);
+	update_curr(cfs_rq);
+
+	/*
+	 * Preempt only when EEVDF itself would select the waking entity.
+	 * Buddy hints and the old pairwise vruntime/deadline heuristic must
+	 * not override the EEVDF selection policy.
+	 */
+	if (pick_eevdf(cfs_rq) == pse)
 		goto preempt;
-	}
 
 	return;
 
 preempt:
 	resched_curr(rq);
-	/*
-	 * Only set the backward buddy when the current task is still
-	 * on the rq. This can happen when a wakeup gets interleaved
-	 * with schedule on the ->pre_schedule() or idle_balance()
-	 * point, either of which can * drop the rq lock.
-	 *
-	 * Also, during early boot the idle thread is in the fair class,
-	 * for obvious reasons its a bad idea to schedule back to it.
-	 */
-	if (unlikely(!se->on_rq || curr == rq->idle))
-		return;
-
-	if (sched_feat(LAST_BUDDY) && scale && entity_is_task(se))
-		set_last_buddy(se);
 }
-
 static struct task_struct *
 pick_next_task_fair(struct rq *rq, struct task_struct *prev, struct rq_flags *rf)
 {
