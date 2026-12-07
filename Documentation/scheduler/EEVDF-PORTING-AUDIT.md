@@ -1,60 +1,44 @@
-# EEVDF backport audit — SM-A920F / SDM660 / Linux 4.19
+# EEVDF backport status — SM-A920F / SDM660 / Linux 4.19
 
 Target branch: `eevdf-backport-4.19`  
 Base branch: `lineage-23.2`  
 Target defconfig: `vendor/sdm660-perf_defconfig`
 
-## Current source state
+## Scope
 
-The target scheduler is the pre-EEVDF CFS implementation:
+This is an in-place EEVDF core backport to the existing Linux 4.19 scheduler. It does not upgrade the kernel version or replace the Samsung WALT implementation.
 
-- `struct sched_entity` has `vruntime`, `exec_start`, `sum_exec_runtime`, and the existing load/group fields, but no EEVDF `deadline`, `vlag`, or request `slice` state.
-- `struct cfs_rq` contains `min_vruntime` and `tasks_timeline` as an ordinary cached RB tree.
-- `kernel/sched/fair.c` orders entities with `entity_before()` using `vruntime`; `__pick_first_entity()` selects the leftmost node.
-- The scheduler tree contains Samsung WALT integration. WALT accounting and task-placement behavior must remain intact.
+The Perf Neon builder remains separate. Its isolated `a9y18qlte:eevdf-test` profile uses this branch and retains the already-tested BakaSU/SUSFS and AnyKernel3 packaging path.
 
-## Donor patch assessment
+## Implemented in the current branch
 
-The available `fleur-overclock/eevdf/patches/0001-eevdf-core-618.py` is **not a drop-in backport** for this source. Its preconditions assume a different 4.19-derived tree that already has EEVDF fields and helper functions (for example `deadline`, `vlag`, `slice`, `avg_vruntime_add()`, and `entity_eligible()`). Those anchors are absent here. Applying it would fail its exact-anchor checks or, if adapted mechanically, risk replacing scheduler logic without preserving WALT.
+- Added `deadline`, `min_deadline`, `vlag`, and `slice` state to `struct sched_entity`.
+- Added weighted average virtual-runtime state to `struct cfs_rq`, including initialization.
+- Added fork-time initialization for the new task entity fields in `__sched_fork()`.
+- Added average-vruntime accounting, eligibility calculation, and lag-preserving placement.
+- Replaced the vruntime-only CFS RB-tree picker with an augmented min-deadline tree and EEVDF eligible-earliest-deadline selection.
+- Connected deadline renewal to runtime accounting, and integrated lag handling with enqueue, dequeue, and reweight paths.
+- Changed wakeup preemption to compare EEVDF eligibility and virtual deadlines.
+- Retained WALT load-accounting paths and its high-priority wakeup placement bias.
 
-## Required implementation stages
+## Deliberate scope limits
 
-1. Introduce and initialize EEVDF entity state, including request slice and virtual deadline, with correct fork, reweight, migration, and policy-change handling.
-2. Add average virtual-runtime accounting and eligibility calculation to each CFS runqueue.
-3. Replace vruntime-only RB ordering/selection with an augmented tree capable of finding the earliest-deadline eligible entity. Keep the target kernel's 4.19 rbtree callback/API constraints.
-4. Integrate lag placement, deadline renewal, wakeup preemption, and tick/accounting paths without bypassing WALT.
-5. Audit all enqueue/dequeue paths, including group scheduling, throttling, migration, and task-group reweighting.
-6. Build with the device defconfig and run scheduler-focused tests before considering device testing.
+This is the initial EEVDF core, not a feature-complete copy of Linux 6.6. The current port uses the existing 4.19 `sched_slice()` calculation as the request slice. It does not yet include all later upstream features such as delayed dequeue, RUN_TO_PARITY, custom per-task slices, or the newer EEVDF sysctl interface.
 
-## Validation status
+These omissions must not be described as implemented.
 
-- Source inspection: complete for the core data structures and CFS tree/picker.
-- EEVDF implementation: not yet applied.
-- Kernel build: not run.
-- Runtime/device behavior: not tested.
+## Build and validation
 
-Do not treat this branch as an EEVDF kernel until implementation and build validation are complete.
+- Initial Perf Neon CI run: [47831426986](https://github.com/aliiii73/perf_neon-builder/actions/runs/47831426986) — failed on a C89 declaration-order warning in `place_entity()`. The source was corrected.
+- Follow-up build run: [47832593620](https://github.com/aliiii73/perf_neon-builder/actions/runs/47832593620) — latest run; result must be checked before claiming compile success.
+- Static source edits are committed, but compilation is not considered successful until the follow-up CI completes.
+- No scheduler runtime stress test or device boot test has been performed.
 
-## Follow-up inspection (2026-12-07)
+## Required next validation
 
-Additional source-level checks on the target branch:
+1. Confirm the full kernel compile using `vendor/sdm660-perf_defconfig`.
+2. Review all compiler warnings and ensure the AnyKernel3 artifact is produced.
+3. Audit lag accounting across group scheduling, CFS throttling, migration, task exit, and policy changes.
+4. Run scheduler-focused runtime tests before considering a device boot test.
 
-- `sched_entity` is declared in `include/linux/sched.h`. Its existing Android KABI reserve slots are not a substitute for EEVDF state: consuming them would create fragile, configuration-dependent layout assumptions and would not provide the required initialization/accounting semantics.
-- `cfs_rq` is declared in `kernel/sched/sched.h`. It has no average-vruntime accumulator or augmented subtree metadata for deadline selection.
-- `update_curr()` in `kernel/sched/fair.c` advances `vruntime` using `calc_delta_fair()` and then updates `min_vruntime`. EEVDF requires consistent virtual-time and lag accounting alongside execution accounting; changing only the picker would be incorrect.
-- The current `features.h` has the legacy CFS sleeper/buddy features. A new EEVDF mode switch alone cannot make the scheduler EEVDF; it would only expose a misleading configuration knob.
-- WALT is directly included by `fair.c` and contributes to runnable-demand tracking and CPU placement. The initial port must preserve those paths and should not alter WALT policy as part of the EEVDF conversion.
-
-## Implementation decision
-
-No scheduler source files were changed in this follow-up. A partial patch that only adds fields, a feature flag, or a new RB comparator would leave the scheduler internally inconsistent. In particular, it could compile while violating lag invariants during wakeup, migration, group scheduling, or reweighting. The next code change should be a cohesive EEVDF core port, not a cosmetic or compile-only approximation.
-
-## Recommended validation additions
-
-Before enabling EEVDF by default, add checks for:
-- eligible-entity selection versus a simple reference model;
-- virtual deadline ordering and wrap-safe virtual-time comparisons;
-- lag preservation across enqueue/dequeue and migration;
-- reweighting and task-group transitions;
-- WALT accounting invariance under the same synthetic runnable workload;
-- build coverage for the actual `vendor/sdm660-perf_defconfig` and relevant group/WALT options.
+A successful compile or package is not proof of scheduler correctness, stable device boot, or improved gaming performance.
