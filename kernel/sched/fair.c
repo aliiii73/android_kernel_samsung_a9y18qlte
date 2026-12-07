@@ -3086,6 +3086,7 @@ static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
 	bool queued = se->on_rq && cfs_rq->curr != se;
 
 	if (queued) {
+		update_curr(cfs_rq);
 		update_entity_lag(cfs_rq, se);
 		__dequeue_entity(cfs_rq, se);
 	}
