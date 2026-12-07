@@ -8051,6 +8051,8 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	struct sched_entity *se = &curr->se, *pse = &p->se;
 	struct cfs_rq *cfs_rq = task_cfs_rq(curr);
 
+	(void)wake_flags;
+
 	if (unlikely(se == pse))
 		return;
 
