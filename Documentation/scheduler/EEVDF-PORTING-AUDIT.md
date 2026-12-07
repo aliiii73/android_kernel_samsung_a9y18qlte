@@ -34,3 +34,27 @@ The available `fleur-overclock/eevdf/patches/0001-eevdf-core-618.py` is **not a 
 - Runtime/device behavior: not tested.
 
 Do not treat this branch as an EEVDF kernel until implementation and build validation are complete.
+
+## Follow-up inspection (2026-12-07)
+
+Additional source-level checks on the target branch:
+
+- `sched_entity` is declared in `include/linux/sched.h`. Its existing Android KABI reserve slots are not a substitute for EEVDF state: consuming them would create fragile, configuration-dependent layout assumptions and would not provide the required initialization/accounting semantics.
+- `cfs_rq` is declared in `kernel/sched/sched.h`. It has no average-vruntime accumulator or augmented subtree metadata for deadline selection.
+- `update_curr()` in `kernel/sched/fair.c` advances `vruntime` using `calc_delta_fair()` and then updates `min_vruntime`. EEVDF requires consistent virtual-time and lag accounting alongside execution accounting; changing only the picker would be incorrect.
+- The current `features.h` has the legacy CFS sleeper/buddy features. A new EEVDF mode switch alone cannot make the scheduler EEVDF; it would only expose a misleading configuration knob.
+- WALT is directly included by `fair.c` and contributes to runnable-demand tracking and CPU placement. The initial port must preserve those paths and should not alter WALT policy as part of the EEVDF conversion.
+
+## Implementation decision
+
+No scheduler source files were changed in this follow-up. A partial patch that only adds fields, a feature flag, or a new RB comparator would leave the scheduler internally inconsistent. In particular, it could compile while violating lag invariants during wakeup, migration, group scheduling, or reweighting. The next code change should be a cohesive EEVDF core port, not a cosmetic or compile-only approximation.
+
+## Recommended validation additions
+
+Before enabling EEVDF by default, add checks for:
+- eligible-entity selection versus a simple reference model;
+- virtual deadline ordering and wrap-safe virtual-time comparisons;
+- lag preservation across enqueue/dequeue and migration;
+- reweighting and task-group transitions;
+- WALT accounting invariance under the same synthetic runnable workload;
+- build coverage for the actual `vendor/sdm660-perf_defconfig` and relevant group/WALT options.
