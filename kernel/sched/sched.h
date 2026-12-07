@@ -585,7 +585,6 @@ struct cfs_rq {
 
 #ifdef	CONFIG_SCHED_DEBUG
 	unsigned int		nr_spread_over;
-	u64			eevdf_pick_count;
 #endif
 
 #ifdef CONFIG_SMP
