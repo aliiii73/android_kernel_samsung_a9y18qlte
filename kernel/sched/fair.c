@@ -1002,7 +1002,7 @@ static void update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
 	if ((s64)(se->vruntime - se->deadline) < 0)
 		return;
-	se->slice = sched_slice(cfs_rq, se);
+	se->slice = sysctl_sched_min_granularity;
 	se->deadline = se->vruntime + calc_delta_fair(se->slice, se);
 	if (cfs_rq->nr_running > 1) {
 		resched_curr(rq_of(cfs_rq));
@@ -3117,7 +3117,7 @@ static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
 		place_entity(cfs_rq, se, 0);
 		__enqueue_entity(cfs_rq, se);
 	} else if (cfs_rq->curr == se) {
-		se->slice = sched_slice(cfs_rq, se);
+		se->slice = sysctl_sched_min_granularity;
 		se->deadline = se->vruntime + calc_delta_fair(se->slice, se);
 	}
 }
@@ -4276,7 +4276,7 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	s64 lag = 0;
 	unsigned long load;
 
-	se->slice = sched_slice(cfs_rq, se);
+	se->slice = sysctl_sched_min_granularity;
 	vslice = calc_delta_fair(se->slice, se);
 	if (cfs_rq->nr_running) {
 		struct sched_entity *curr = cfs_rq->curr;
