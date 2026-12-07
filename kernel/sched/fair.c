@@ -3084,6 +3084,12 @@ dequeue_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *se) { }
 static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
 			    unsigned long weight, unsigned long runnable)
 {
+	bool queued = se->on_rq && cfs_rq->curr != se;
+
+	if (queued) {
+		update_entity_lag(cfs_rq, se);
+		__dequeue_entity(cfs_rq, se);
+	}
 	if (se->on_rq) {
 		/* commit outstanding execution time */
 		if (cfs_rq->curr == se)
@@ -3110,6 +3116,13 @@ static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
 	if (se->on_rq) {
 		account_entity_enqueue(cfs_rq, se);
 		enqueue_runnable_load_avg(cfs_rq, se);
+	}
+	if (queued) {
+		place_entity(cfs_rq, se, 0);
+		__enqueue_entity(cfs_rq, se);
+	} else if (cfs_rq->curr == se) {
+		se->slice = sched_slice(cfs_rq, se);
+		se->deadline = se->vruntime + calc_delta_fair(se->slice, se);
 	}
 }
 
@@ -12366,6 +12379,8 @@ static void set_curr_task_fair(struct rq *rq)
 void init_cfs_rq(struct cfs_rq *cfs_rq)
 {
 	cfs_rq->tasks_timeline = RB_ROOT_CACHED;
+	cfs_rq->avg_vruntime = 0;
+	cfs_rq->avg_load = 0;
 	cfs_rq->min_vruntime = (u64)(-(1LL << 20));
 #ifndef CONFIG_64BIT
 	cfs_rq->min_vruntime_copy = cfs_rq->min_vruntime;
