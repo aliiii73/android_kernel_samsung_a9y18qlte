@@ -23,7 +23,7 @@ The Perf Neon builder remains separate. Its isolated `a9y18qlte:eevdf-test` prof
 
 ## Deliberate scope limits
 
-This is the initial EEVDF core, not a feature-complete copy of Linux 6.6. The current port uses the existing 4.19 `sched_slice()` calculation as the request slice. It does not yet include all later upstream features such as delayed dequeue, RUN_TO_PARITY, custom per-task slices, or the newer EEVDF sysctl interface.
+This is the initial EEVDF core, not a feature-complete copy of Linux 6.6. The current port uses the existing 4.19 `sysctl_sched_min_granularity` as a fixed request slice, giving lighter entities proportionally larger virtual deadlines. It does not yet include all later upstream features such as delayed dequeue, RUN_TO_PARITY, custom per-task slices, or the newer EEVDF sysctl interface.
 
 These omissions must not be described as implemented.
 
