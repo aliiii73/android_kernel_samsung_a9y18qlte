@@ -4316,6 +4316,13 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 			load = 1;
 		lag = div_s64(lag, load);
 	}
+#ifdef CONFIG_SCHED_WALT
+	if (entity_is_task(se) &&
+	    ((per_task_boost(task_of(se)) == TASK_BOOST_STRICT_MAX) ||
+	     walt_low_latency_task(task_of(se)) ||
+	     task_rtg_high_prio(task_of(se))))
+		lag += calc_delta_fair(2 * sysctl_sched_latency, se);
+#endif
 	se->vruntime = vruntime - lag;
 	se->deadline = se->vruntime + vslice;
 }
@@ -8271,7 +8278,9 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	find_matching_se(&se, &pse);
 	update_curr(cfs_rq_of(se));
 	BUG_ON(!pse);
-	if (wakeup_preempt_entity(se, pse) == 1) {
+	if (entity_eligible(cfs_rq_of(se), pse) &&
+	    (!entity_eligible(cfs_rq_of(se), se) ||
+	     (s64)(pse->deadline - se->deadline) < 0)) {
 		/*
 		 * Bias pick_next to pick the sched entity that is
 		 * triggering this preemption.
