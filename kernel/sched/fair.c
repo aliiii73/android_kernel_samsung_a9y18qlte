@@ -746,12 +746,6 @@ static struct sched_entity *__pick_eevdf(struct cfs_rq *cfs_rq)
 static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
 {
 	return __pick_eevdf(cfs_rq);
-	if (!se) {
-		se = __pick_first_entity(cfs_rq);
-		if (se)
-			pr_err_ratelimited("EEVDF: no eligible entity, using leftmost fallback\n");
-	}
-	return se;
 }
 
 #ifdef CONFIG_SCHED_DEBUG
