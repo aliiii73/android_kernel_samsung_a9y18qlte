@@ -918,7 +918,8 @@ static void update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
 	if ((s64)(se->vruntime - se->deadline) < 0)
 		return;
-	se->slice = sysctl_sched_base_slice;
+	if (!se->custom_slice)
+		se->slice = sysctl_sched_base_slice;
 	se->deadline = se->vruntime + calc_delta_fair(se->slice, se);
 	if (cfs_rq->nr_running > 1) {
 		resched_curr(rq_of(cfs_rq));
@@ -3033,7 +3034,8 @@ static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
 		place_entity(cfs_rq, se, 0);
 		__enqueue_entity(cfs_rq, se);
 	} else if (cfs_rq->curr == se) {
-		se->slice = sysctl_sched_base_slice;
+		if (!se->custom_slice)
+			se->slice = sysctl_sched_base_slice;
 		se->deadline = se->vruntime + calc_delta_fair(se->slice, se);
 	}
 }
@@ -4179,9 +4181,95 @@ static void check_spread(struct cfs_rq *cfs_rq, struct sched_entity *se)
 static void update_entity_lag(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
 	s64 lag, limit;
+
 	lag = avg_vruntime(cfs_rq) - se->vruntime;
 	limit = calc_delta_fair(max_t(u64, 2 * se->slice, TICK_NSEC), se);
 	se->vlag = clamp(lag, -limit, limit);
+}
+
+/*
+ * Return the shortest outstanding EEVDF request on this cfs_rq. The 4.19
+ * tree is augmented by deadline rather than min_slice, so this bounded scan
+ * is performed only on wakeup/selection paths, not on every scheduler tick.
+ */
+static u64 cfs_rq_min_slice(struct cfs_rq *cfs_rq)
+{
+	struct rb_node *node;
+	u64 slice = U64_MAX;
+
+	for (node = rb_first_cached(&cfs_rq->tasks_timeline); node;
+	     node = rb_next(node)) {
+		struct sched_entity *se = __node_2_se(node);
+
+		if (!se->sched_delayed)
+			slice = min(slice, sched_slice(se));
+	}
+
+	if (cfs_rq->curr && cfs_rq->curr->on_rq)
+		slice = min(slice, sched_slice(cfs_rq->curr));
+
+	return slice == U64_MAX ? sysctl_sched_base_slice : slice;
+}
+
+/*
+ * Average virtual time of queued entities, excluding the current entity.
+ * This is the boundary used when a shorter request is allowed to preempt.
+ */
+static u64 ineligible_vruntime(struct cfs_rq *cfs_rq)
+{
+	s64 avg = cfs_rq->avg_vruntime;
+	long load = cfs_rq->avg_load;
+
+	if (load) {
+		if (avg < 0)
+			avg -= load - 1;
+		avg = div_s64(avg, load);
+	}
+
+	return cfs_rq->min_vruntime + avg;
+}
+
+static inline bool protect_slice(struct sched_entity *se)
+{
+	return (s64)(se->vruntime - se->vprot) < 0;
+}
+
+static inline void cancel_protect_slice(struct sched_entity *se)
+{
+	if (protect_slice(se))
+		se->vprot = se->vruntime;
+}
+
+static void set_protect_slice(struct cfs_rq *cfs_rq, struct sched_entity *se)
+{
+	u64 slice = normalized_sysctl_sched_base_slice;
+	u64 vprot = se->deadline;
+
+	if (sched_feat(RUN_TO_PARITY))
+		slice = cfs_rq_min_slice(cfs_rq);
+
+	slice = min(slice, sched_slice(se));
+	if (slice != sched_slice(se)) {
+		vprot = min_vruntime(vprot,
+				     se->vruntime + calc_delta_fair(slice, se));
+		if (sched_feat(PREEMPT_SHORT))
+			vprot = min_vruntime(vprot, ineligible_vruntime(cfs_rq));
+	}
+
+	se->vprot = vprot;
+}
+
+static void update_protect_slice(struct cfs_rq *cfs_rq, struct sched_entity *se)
+{
+	u64 vruntime = min_vruntime(se->vruntime, avg_vruntime(cfs_rq));
+	u64 slice = cfs_rq_min_slice(cfs_rq);
+	u64 vprot = min_vruntime(se->vprot,
+				 vruntime + calc_delta_fair(slice, se));
+
+	if (sched_feat(PREEMPT_SHORT) && slice != sched_slice(se))
+		vprot = min_vruntime(vprot, ineligible_vruntime(cfs_rq));
+
+	se->vprot = vprot;
 }
 
 static void
@@ -4192,7 +4280,8 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	s64 lag = 0;
 	unsigned long load;
 
-	se->slice = sysctl_sched_base_slice;
+	if (!se->custom_slice)
+		se->slice = sysctl_sched_base_slice;
 	vslice = calc_delta_fair(se->slice, se);
 	if (cfs_rq->nr_running) {
 		struct sched_entity *curr = cfs_rq->curr;
@@ -4395,6 +4484,9 @@ check_preempt_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr)
 	if (cfs_rq->nr_running > 1 &&
 	    (s64)(curr->vruntime - curr->deadline) >= 0)
 		resched_curr(rq_of(cfs_rq));
+	else if (cfs_rq->nr_running > 1 && sched_feat(RUN_TO_PARITY) &&
+		 !protect_slice(curr))
+		resched_curr(rq_of(cfs_rq));
 }
 
 static void
@@ -4413,6 +4505,7 @@ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 	}
 
 	update_stats_curr_start(cfs_rq, se);
+	set_protect_slice(cfs_rq, se);
 	cfs_rq->curr = se;
 
 	/*
@@ -8064,6 +8157,17 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	BUG_ON(!pse);
 	cfs_rq = cfs_rq_of(se);
 	update_curr(cfs_rq);
+	update_protect_slice(cfs_rq, se);
+
+	/*
+	 * A shorter eligible request is explicitly allowed to break the
+	 * current task's run-to-parity protection.
+	 */
+	if (sched_feat(PREEMPT_SHORT) &&
+	    pse->slice < se->slice && entity_eligible(cfs_rq, pse)) {
+		cancel_protect_slice(se);
+		goto preempt;
+	}
 
 	/*
 	 * Preempt only when EEVDF itself would select the waking entity.
