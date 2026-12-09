@@ -1440,16 +1440,23 @@ static inline void enqueue_task(struct rq *rq, struct task_struct *p, int flags)
 static inline bool dequeue_task(struct rq *rq, struct task_struct *p, int flags)
 {
 	bool ret;
+	bool delayed = p->se.sched_delayed;
 
 	if (!(flags & DEQUEUE_NOCLOCK))
 		update_rq_clock(rq);
 
-	if (!(flags & DEQUEUE_SAVE)) {
+	/*
+	 * A delayed EEVDF sleeper has already left generic runnable accounting
+	 * when it first blocked. Its eventual removal from the entity tree must
+	 * not dequeue PSI, sched_info or uclamp a second time.
+	 */
+	if (!(flags & DEQUEUE_SAVE) && !delayed) {
 		sched_info_dequeued(rq, p);
 		psi_dequeue(p, flags & DEQUEUE_SLEEP);
 	}
 
-	uclamp_rq_dec(rq, p);
+	if (!delayed)
+		uclamp_rq_dec(rq, p);
 	ret = p->sched_class->dequeue_task(rq, p, flags);
 #ifdef CONFIG_SCHED_WALT
 	/*
