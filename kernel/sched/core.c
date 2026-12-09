@@ -1437,8 +1437,10 @@ static inline void enqueue_task(struct rq *rq, struct task_struct *p, int flags)
 	trace_sched_enq_deq_task(p, 1, cpumask_bits(&p->cpus_allowed)[0]);
 }
 
-static inline void dequeue_task(struct rq *rq, struct task_struct *p, int flags)
+static inline bool dequeue_task(struct rq *rq, struct task_struct *p, int flags)
 {
+	bool ret;
+
 	if (!(flags & DEQUEUE_NOCLOCK))
 		update_rq_clock(rq);
 
@@ -1448,12 +1450,13 @@ static inline void dequeue_task(struct rq *rq, struct task_struct *p, int flags)
 	}
 
 	uclamp_rq_dec(rq, p);
-	p->sched_class->dequeue_task(rq, p, flags);
+	ret = p->sched_class->dequeue_task(rq, p, flags);
 #ifdef CONFIG_SCHED_WALT
-	if (p == rq->ed_task)
+	if (ret && p == rq->ed_task)
 		early_detection_notify(rq, sched_ktime_clock());
 #endif
 	trace_sched_enq_deq_task(p, 0, cpumask_bits(&p->cpus_allowed)[0]);
+	return ret;
 }
 
 void activate_task(struct rq *rq, struct task_struct *p, int flags)
@@ -1467,15 +1470,18 @@ void activate_task(struct rq *rq, struct task_struct *p, int flags)
 	enqueue_task(rq, p, flags);
 }
 
-void deactivate_task(struct rq *rq, struct task_struct *p, int flags)
+bool deactivate_task(struct rq *rq, struct task_struct *p, int flags)
 {
+	if (!dequeue_task(rq, p, flags))
+		return false;
+
 	if (task_contributes_to_load(p))
 		rq->nr_uninterruptible++;
 
 	if (flags & DEQUEUE_SLEEP)
 		clear_ed_task(p, rq);
 
-	dequeue_task(rq, p, flags);
+	return true;
 }
 
 /*
@@ -2481,6 +2487,8 @@ static int ttwu_remote(struct task_struct *p, int wake_flags)
 	if (task_on_rq_queued(p)) {
 		/* check_preempt_curr() may use rq clock */
 		update_rq_clock(rq);
+		if (p->se.sched_delayed)
+			enqueue_task(rq, p, ENQUEUE_NOCLOCK | ENQUEUE_DELAYED);
 		ttwu_do_wakeup(rq, p, wake_flags, &rf);
 		ret = 1;
 	}
@@ -4347,8 +4355,11 @@ static void __sched notrace __schedule(bool preempt)
 	if (!preempt && prev->state) {
 		if (unlikely(signal_pending_state(prev->state, prev))) {
 			prev->state = TASK_RUNNING;
-		} else {
-			deactivate_task(rq, prev, DEQUEUE_SLEEP | DEQUEUE_NOCLOCK);
+		} else if (deactivate_task(rq, prev,
+					     DEQUEUE_SLEEP | DEQUEUE_NOCLOCK |
+					     ((prev->state & (__TASK_STOPPED |
+					       __TASK_TRACED | TASK_PARKED |
+					       TASK_DEAD)) ? DEQUEUE_SPECIAL : 0))) {
 			prev->on_rq = 0;
 
 			if (prev->in_iowait) {
