@@ -4558,6 +4558,17 @@ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 }
 
 /*
+ * Forward declarations for delayed-entity retirement. Their implementations
+ * live in the CFS bandwidth and HRTICK sections below.
+ */
+static inline int cfs_rq_throttled(struct cfs_rq *cfs_rq);
+#ifdef CONFIG_SCHED_HRTICK
+static void hrtick_update(struct rq *rq);
+#else
+static inline void hrtick_update(struct rq *rq);
+#endif
+
+/*
  * Retire a delayed task after it reaches the EEVDF selection point. Runnable
  * and WALT counts were dropped when it slept; only the entity/load hierarchy
  * and task on_rq state remain to be finalized here.
