@@ -1452,7 +1452,12 @@ static inline bool dequeue_task(struct rq *rq, struct task_struct *p, int flags)
 	uclamp_rq_dec(rq, p);
 	ret = p->sched_class->dequeue_task(rq, p, flags);
 #ifdef CONFIG_SCHED_WALT
-	if (ret && p == rq->ed_task)
+	/*
+	 * Delayed EEVDF dequeue returns false while the entity remains queued,
+	 * but it is no longer runnable. Notify WALT on sleep as well as on a
+	 * completed dequeue so early-detection state cannot retain a sleeper.
+	 */
+	if ((ret || (flags & DEQUEUE_SLEEP)) && p == rq->ed_task)
 		early_detection_notify(rq, sched_ktime_clock());
 #endif
 	trace_sched_enq_deq_task(p, 0, cpumask_bits(&p->cpus_allowed)[0]);
@@ -1472,14 +1477,21 @@ void activate_task(struct rq *rq, struct task_struct *p, int flags)
 
 bool deactivate_task(struct rq *rq, struct task_struct *p, int flags)
 {
-	if (!dequeue_task(rq, p, flags))
+	bool ret = dequeue_task(rq, p, flags);
+
+	/*
+	 * A delayed EEVDF sleeper remains on the runqueue, so dequeue_task()
+	 * returns false. It must still leave WALT's early-detection slot when
+	 * it blocks, matching the pre-delayed-dequeue sleep semantics.
+	 */
+	if (flags & DEQUEUE_SLEEP)
+		clear_ed_task(p, rq);
+
+	if (!ret)
 		return false;
 
 	if (task_contributes_to_load(p))
 		rq->nr_uninterruptible++;
-
-	if (flags & DEQUEUE_SLEEP)
-		clear_ed_task(p, rq);
 
 	return true;
 }
