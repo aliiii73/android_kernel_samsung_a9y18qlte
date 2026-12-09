@@ -137,14 +137,19 @@ SECTIONS
 			*(.text..L.cfi.jumptable .text..L.cfi.jumptable.*)
 			*(.fixup)
 			*(.gnu.warning)
-		. = ALIGN(16);
-		*(.got)			/* Global offset table		*/
 	}
 
 	. = ALIGN(SEGMENT_ALIGN);
 	_etext = .;			/* End of text section */
 
 	RO_DATA(PAGE_SIZE)		/* everything from this point to     */
+
+	/*
+	 * The kernel resolves GOT relocations during early boot. Keep the
+	 * Global Offset Table in the read-only region, not in executable text.
+	 */
+	.got : { *(.got) }
+
 	EXCEPTION_TABLE(8)		/* __init_begin will be marked RO NX */
 	NOTES
 
