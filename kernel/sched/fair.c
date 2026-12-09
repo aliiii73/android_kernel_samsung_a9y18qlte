@@ -4422,13 +4422,44 @@ static void clear_buddies(struct cfs_rq *cfs_rq, struct sched_entity *se)
 
 static __always_inline void return_cfs_rq_runtime(struct cfs_rq *cfs_rq);
 
-static void
+static bool
 dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 {
+	bool delayed = se->sched_delayed;
+	bool sleep = flags & DEQUEUE_SLEEP;
+
 	/*
-	 * Update run-time statistics of the 'current'.
+	 * A delayed entity has already left the runnable accounting paths.
+	 * It remains in the EEVDF tree only to let its virtual lag decay.
 	 */
-	update_curr(cfs_rq);
+	if (delayed) {
+		SCHED_WARN_ON(!(flags & DEQUEUE_DELAYED));
+		se->sched_delayed = 0;
+	} else {
+		if (flags & DEQUEUE_SPECIAL)
+			sleep = false;
+
+		update_curr(cfs_rq);
+
+		/*
+		 * Only task entities are delayed. Keeping group entities out of
+		 * this path avoids changing the 4.19 group-throttle contract.
+		 */
+		if (sched_feat(DELAY_DEQUEUE) && sleep &&
+		    entity_is_task(se) && !throttled_hierarchy(cfs_rq) &&
+		    !entity_eligible(cfs_rq, se)) {
+			if (cfs_rq->next == se)
+				cfs_rq->next = NULL;
+
+			update_load_avg(cfs_rq, se, UPDATE_TG);
+			dequeue_runnable_load_avg(cfs_rq, se);
+			update_stats_dequeue(cfs_rq, se, flags);
+			clear_buddies(cfs_rq, se);
+			update_entity_lag(cfs_rq, se);
+			se->sched_delayed = 1;
+			return false;
+		}
+	}
 
 	/*
 	 * When dequeuing a sched_entity, we must:
@@ -4439,9 +4470,11 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	 *     of its group cfs_rq.
 	 */
 	update_load_avg(cfs_rq, se, UPDATE_TG);
-	dequeue_runnable_load_avg(cfs_rq, se);
+	if (!delayed)
+		dequeue_runnable_load_avg(cfs_rq, se);
 
-	update_stats_dequeue(cfs_rq, se, flags);
+	if (!delayed)
+		update_stats_dequeue(cfs_rq, se, flags);
 
 	clear_buddies(cfs_rq, se);
 	update_entity_lag(cfs_rq, se);
@@ -4473,6 +4506,8 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	 */
 	if ((flags & (DEQUEUE_SAVE | DEQUEUE_MOVE)) != DEQUEUE_SAVE)
 		update_min_vruntime(cfs_rq);
+
+	return true;
 }
 
 /*
@@ -4523,6 +4558,50 @@ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 }
 
 /*
+ * Retire a delayed task after it reaches the EEVDF selection point. Runnable
+ * and WALT counts were dropped when it slept; only the entity/load hierarchy
+ * and task on_rq state remain to be finalized here.
+ */
+static void dequeue_delayed_entity(struct cfs_rq *cfs_rq,
+				   struct sched_entity *delayed)
+{
+	struct rq *rq = rq_of(cfs_rq);
+	struct sched_entity *se = delayed;
+	struct cfs_rq *qcfs_rq;
+	int flags = DEQUEUE_SLEEP | DEQUEUE_DELAYED;
+
+	for_each_sched_entity(se) {
+		qcfs_rq = cfs_rq_of(se);
+		if (WARN_ON_ONCE(!dequeue_entity(qcfs_rq, se, flags)))
+			return;
+
+		if (cfs_rq_throttled(qcfs_rq))
+			break;
+
+		/* Keep a parent group entity queued while it has siblings. */
+		if (qcfs_rq->load.weight) {
+			se = parent_entity(se);
+			break;
+		}
+		flags = DEQUEUE_SLEEP;
+	}
+
+	for_each_sched_entity(se) {
+		qcfs_rq = cfs_rq_of(se);
+		if (cfs_rq_throttled(qcfs_rq))
+			break;
+
+		update_load_avg(qcfs_rq, se, UPDATE_TG);
+		update_cfs_group(se);
+	}
+
+	if (entity_is_task(delayed))
+		WRITE_ONCE(task_of(delayed)->on_rq, 0);
+
+	hrtick_update(rq);
+}
+
+/*
  * EEVDF is the sole fair-entity selection policy:
  * choose the eligible entity with the earliest virtual deadline.
  *
@@ -4532,8 +4611,18 @@ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 static struct sched_entity *
 pick_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *curr)
 {
+	struct sched_entity *se;
+
 	(void)curr;
-	return pick_eevdf(cfs_rq);
+	se = pick_eevdf(cfs_rq);
+	if (se && se->sched_delayed) {
+		dequeue_delayed_entity(cfs_rq, se);
+		if (sched_feat(DELAY_ZERO) && se->vlag > 0)
+			se->vlag = 0;
+		return NULL;
+	}
+
+	return se;
 }
 
 static bool check_cfs_rq_runtime(struct cfs_rq *cfs_rq);
@@ -5512,12 +5601,66 @@ static inline void update_overutilized_status(struct rq *rq) { }
  * increased. Here we update the fair scheduling stats and
  * then put the task into the rbtree:
  */
+static void requeue_delayed_entity(struct sched_entity *se)
+{
+	struct cfs_rq *cfs_rq = cfs_rq_of(se);
+
+	SCHED_WARN_ON(!se->sched_delayed);
+	SCHED_WARN_ON(!se->on_rq);
+
+	if (sched_feat(DELAY_ZERO)) {
+		update_entity_lag(cfs_rq, se);
+		if (se->vlag > 0) {
+			cfs_rq->nr_running--;
+			if (se != cfs_rq->curr)
+				__dequeue_entity(cfs_rq, se);
+			se->vlag = 0;
+			place_entity(cfs_rq, se, 0);
+			if (se != cfs_rq->curr)
+				__enqueue_entity(cfs_rq, se);
+			cfs_rq->nr_running++;
+		}
+	}
+
+	se->sched_delayed = 0;
+	enqueue_runnable_load_avg(cfs_rq, se);
+}
+
 static void
 enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 {
 	struct cfs_rq *cfs_rq;
 	struct sched_entity *se = &p->se;
 	int task_new = !(flags & ENQUEUE_WAKEUP);
+
+	if (flags & ENQUEUE_DELAYED) {
+		SCHED_WARN_ON(!se->sched_delayed);
+		requeue_delayed_entity(se);
+
+		util_est_enqueue(&rq->cfs, p);
+		schedtune_enqueue_task(p, cpu_of(rq));
+#ifdef CONFIG_SCHED_WALT
+		p->misfit = !task_fits_max(p, rq->cpu);
+#endif
+		if (p->in_iowait)
+			cpufreq_update_util(rq, SCHED_CPUFREQ_IOWAIT);
+
+		for_each_sched_entity(se) {
+			cfs_rq = cfs_rq_of(se);
+			cfs_rq->h_nr_running++;
+			walt_inc_cfs_rq_stats(cfs_rq, p);
+			if (cfs_rq_throttled(cfs_rq))
+				break;
+			update_load_avg(cfs_rq, se, UPDATE_TG);
+			update_cfs_group(se);
+		}
+
+		add_nr_running(rq, 1);
+		inc_rq_walt_stats(rq, p);
+		update_overutilized_status(rq);
+		hrtick_update(rq);
+		return;
+	}
 
 	/*
 	 * The code below (indirectly) updates schedutil which looks at
@@ -5636,11 +5779,16 @@ static void set_next_buddy(struct sched_entity *se);
  * decreased. We remove the task from the rbtree and
  * update the fair scheduling stats:
  */
-static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+static bool dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 {
 	struct cfs_rq *cfs_rq;
 	struct sched_entity *se = &p->se;
 	int task_sleep = flags & DEQUEUE_SLEEP;
+
+	if (p->se.sched_delayed) {
+		dequeue_delayed_entity(task_cfs_rq(p), &p->se);
+		return true;
+	}
 
 	/*
 	 * The code below (indirectly) updates schedutil which looks at
@@ -5652,7 +5800,32 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 
 	for_each_sched_entity(se) {
 		cfs_rq = cfs_rq_of(se);
-		dequeue_entity(cfs_rq, se, flags);
+		if (!dequeue_entity(cfs_rq, se, flags)) {
+			struct sched_entity *dse = &p->se;
+
+			/*
+			 * The task entity remains in the EEVDF tree, but is no
+			 * longer runnable. Drop only the hierarchical runnable
+			 * counters here; the entity/load accounting is retired
+			 * later when it is selected or woken.
+			 */
+			for_each_sched_entity(dse) {
+				cfs_rq = cfs_rq_of(dse);
+				cfs_rq->h_nr_running--;
+				walt_dec_cfs_rq_stats(cfs_rq, p);
+				if (cfs_rq_throttled(cfs_rq))
+					break;
+			}
+
+			if (!dse) {
+				sub_nr_running(rq, 1);
+				dec_rq_walt_stats(rq, p);
+			}
+
+			util_est_dequeue(&rq->cfs, p, task_sleep);
+			hrtick_update(rq);
+			return false;
+		}
 
 		/*
 		 * end evaluation on encountering a throttled cfs_rq
@@ -5699,6 +5872,7 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 
 	util_est_dequeue(&rq->cfs, p, task_sleep);
 	hrtick_update(rq);
+	return true;
 }
 
 #ifdef CONFIG_SMP
@@ -8238,6 +8412,8 @@ again:
 		}
 
 		se = pick_next_entity(cfs_rq, curr);
+		if (!se)
+			goto again;
 		cfs_rq = group_cfs_rq(se);
 	} while (cfs_rq);
 
@@ -8277,6 +8453,8 @@ simple:
 
 	do {
 		se = pick_next_entity(cfs_rq, NULL);
+		if (!se)
+			goto again;
 		set_next_entity(cfs_rq, se);
 		cfs_rq = group_cfs_rq(se);
 	} while (cfs_rq);
