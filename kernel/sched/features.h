@@ -33,6 +33,24 @@ SCHED_FEAT(LAST_BUDDY, true)
 SCHED_FEAT(CACHE_HOT_BUDDY, true)
 
 /*
+ * Preserve a minimum execution interval for the current EEVDF request.
+ */
+SCHED_FEAT(RUN_TO_PARITY, true)
+
+/*
+ * Permit an eligible task with a shorter request to break current slice
+ * protection and preempt on wakeup.
+ */
+SCHED_FEAT(PREEMPT_SHORT, true)
+
+/*
+ * Keep sleeping, negative-lag entities queued until EEVDF selects them.
+ * DELAY_ZERO prevents the delayed entity from accumulating positive lag.
+ */
+SCHED_FEAT(DELAY_DEQUEUE, true)
+SCHED_FEAT(DELAY_ZERO, true)
+
+/*
  * Allow wakeup-time preemption of the current task:
  */
 SCHED_FEAT(WAKEUP_PREEMPTION, true)
