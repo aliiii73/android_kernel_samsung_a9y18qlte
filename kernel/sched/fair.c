@@ -587,7 +587,7 @@ static u64 avg_vruntime(struct cfs_rq *cfs_rq)
 	return cfs_rq->min_vruntime + avg;
 }
 
-static int entity_eligible(struct cfs_rq *cfs_rq, struct sched_entity *se)
+static int vruntime_eligible(struct cfs_rq *cfs_rq, u64 vruntime)
 {
 	struct sched_entity *curr = cfs_rq->curr;
 	s64 avg = cfs_rq->avg_vruntime;
@@ -598,7 +598,13 @@ static int entity_eligible(struct cfs_rq *cfs_rq, struct sched_entity *se)
 		avg += entity_key(cfs_rq, curr) * weight;
 		load += weight;
 	}
-	return avg >= entity_key(cfs_rq, se) * load;
+
+	return avg >= (s64)(vruntime - cfs_rq->min_vruntime) * load;
+}
+
+static int entity_eligible(struct cfs_rq *cfs_rq, struct sched_entity *se)
+{
+	return vruntime_eligible(cfs_rq, se->vruntime);
 }
 
 static u64 __update_min_vruntime(struct cfs_rq *cfs_rq, u64 vruntime)
@@ -642,26 +648,26 @@ static void update_min_vruntime(struct cfs_rq *cfs_rq)
 #endif
 }
 
-static u64 min_deadline_compute(struct sched_entity *se)
+static u64 min_vruntime_compute(struct sched_entity *se)
 {
-	u64 deadline = se->deadline;
+	u64 min_vruntime = se->vruntime;
 	struct rb_node *node = &se->run_node;
 
 	if (node->rb_left) {
 		struct sched_entity *left = __node_2_se(node->rb_left);
-		if ((s64)(left->min_deadline - deadline) < 0)
-			deadline = left->min_deadline;
+		if ((s64)(left->min_vruntime - min_vruntime) < 0)
+			min_vruntime = left->min_vruntime;
 	}
 	if (node->rb_right) {
 		struct sched_entity *right = __node_2_se(node->rb_right);
-		if ((s64)(right->min_deadline - deadline) < 0)
-			deadline = right->min_deadline;
+		if ((s64)(right->min_vruntime - min_vruntime) < 0)
+			min_vruntime = right->min_vruntime;
 	}
-	return deadline;
+	return min_vruntime;
 }
 
-RB_DECLARE_CALLBACKS(static, min_deadline_cb, struct sched_entity,
-		     run_node, u64, min_deadline, min_deadline_compute);
+RB_DECLARE_CALLBACKS(static, min_vruntime_cb, struct sched_entity,
+		     run_node, u64, min_vruntime, min_vruntime_compute);
 
 static void __enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
@@ -671,7 +677,7 @@ static void __enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 	bool leftmost = true;
 
 	avg_vruntime_add(cfs_rq, se);
-	se->min_deadline = se->deadline;
+	se->min_vruntime = se->vruntime;
 	while (*link) {
 		parent = *link;
 		entry = __node_2_se(parent);
@@ -684,15 +690,15 @@ static void __enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 	}
 	rb_link_node(&se->run_node, parent, link);
 	if (parent)
-		min_deadline_cb_propagate(parent, NULL);
+		min_vruntime_cb_propagate(parent, NULL);
 	rb_insert_augmented_cached(&se->run_node, &cfs_rq->tasks_timeline,
-				   leftmost, &min_deadline_cb);
+				   leftmost, &min_vruntime_cb);
 }
 
 static void __dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
 	rb_erase_augmented_cached(&se->run_node, &cfs_rq->tasks_timeline,
-				  &min_deadline_cb);
+				  &min_vruntime_cb);
 	avg_vruntime_sub(cfs_rq, se);
 }
 
@@ -702,55 +708,63 @@ struct sched_entity *__pick_first_entity(struct cfs_rq *cfs_rq)
 	return left ? __node_2_se(left) : NULL;
 }
 
-static struct sched_entity *__pick_eevdf(struct cfs_rq *cfs_rq)
+static struct sched_entity *__pick_eevdf(struct cfs_rq *cfs_rq, bool protect)
 {
 	struct rb_node *node = cfs_rq->tasks_timeline.rb_root.rb_node;
+	struct sched_entity *se = __pick_first_entity(cfs_rq);
 	struct sched_entity *curr = cfs_rq->curr;
-	struct sched_entity *best = NULL, *best_left = NULL;
+	struct sched_entity *best = NULL;
+
+	/*
+	 * Keep the 4.19 runqueue counter fast path while retaining the
+	 * upstream v6.18 eligibility/min_vruntime tree walk.
+	 */
+	if (cfs_rq->nr_running == 1)
+		return curr && curr->on_rq ? curr : se;
 
 	if (curr && (!curr->on_rq || !entity_eligible(cfs_rq, curr)))
 		curr = NULL;
-	best = curr;
+
+	if (curr && protect && protect_slice(curr))
+		return curr;
+
+	/* The leftmost entity is the earliest virtual runtime. */
+	if (se && entity_eligible(cfs_rq, se)) {
+		best = se;
+		goto found;
+	}
 
 	while (node) {
-		struct sched_entity *se = __node_2_se(node);
-		if (!entity_eligible(cfs_rq, se)) {
-			node = node->rb_left;
+		struct rb_node *left = node->rb_left;
+
+		/*
+		 * An eligible entity in the left subtree has an earlier
+		 * deadline than anything to its right.
+		 */
+		if (left && vruntime_eligible(cfs_rq,
+					      __node_2_se(left)->min_vruntime)) {
+			node = left;
 			continue;
 		}
-		if (!best || (s64)(best->deadline - se->deadline) > 0)
+
+		se = __node_2_se(node);
+		if (entity_eligible(cfs_rq, se)) {
 			best = se;
-		if (node->rb_left) {
-			struct sched_entity *left = __node_2_se(node->rb_left);
-			if (!best_left ||
-			    (s64)(best_left->min_deadline - left->min_deadline) > 0)
-				best_left = left;
-			if (left->min_deadline == se->min_deadline)
-				break;
-		}
-		if (se->deadline == se->min_deadline)
 			break;
+		}
 		node = node->rb_right;
 	}
-	if (!best_left || (s64)(best_left->min_deadline - best->deadline) > 0)
-		return best;
-	node = &best_left->run_node;
-	while (node) {
-		struct sched_entity *se = __node_2_se(node);
-		if (se->deadline == se->min_deadline)
-			return se;
-		if (node->rb_left &&
-		    __node_2_se(node->rb_left)->min_deadline == se->min_deadline)
-			node = node->rb_left;
-		else
-			node = node->rb_right;
-	}
-	return NULL;
+
+found:
+	if (!best || (curr && entity_before(curr, best)))
+		best = curr;
+
+	return best;
 }
 
 static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
 {
-	return __pick_eevdf(cfs_rq);
+	return __pick_eevdf(cfs_rq, true);
 }
 
 #ifdef CONFIG_SCHED_DEBUG
