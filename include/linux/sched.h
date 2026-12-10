@@ -540,6 +540,7 @@ struct sched_entity {
 	unsigned int			on_rq;
 	unsigned int			sched_delayed;
 	unsigned int			custom_slice;
+	unsigned int			rel_deadline;
 
 	u64				exec_start;
 	u64				sum_exec_runtime;
