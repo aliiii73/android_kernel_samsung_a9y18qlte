@@ -566,8 +566,6 @@ struct cfs_rq {
 
 	u64			exec_clock;
 	u64			min_vruntime;
-	/* Reference origin for the EEVDF weighted virtual-time average. */
-	u64			zero_vruntime;
 	s64			avg_vruntime;
 	u64			avg_load;
 #ifndef CONFIG_64BIT
