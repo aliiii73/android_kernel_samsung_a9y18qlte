@@ -8,6 +8,7 @@ The existing 4.19 CFS hierarchy, WALT, PELT, schedtune, EAS, CFS bandwidth and A
 
 ## Backported or adapted from v6.18
 
+- Add the v6.18 `PLACE_LAG` scheduler feature (enabled by default) and gate saved-lag placement with it, while retaining the separate WALT wakeup boost path.
 - Preserve an entity's relative virtual deadline across weight changes. The scheduler records the relative deadline, rescales it together with virtual lag using old/new entity weights, and restores the absolute deadline after placement.
 - Reweight the currently running entity and queued entities using the v6.18 lag/deadline treatment while retaining the legacy 4.19 runnable-load, PELT and WALT accounting hooks.
 - Make deadline expiration explicit: `update_deadline()` reports whether a request expired, and `update_curr()` combines that result with slice protection before requesting rescheduling.
