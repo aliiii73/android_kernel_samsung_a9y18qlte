@@ -3001,6 +3001,7 @@ static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
 	p->se.vprot			= 0;
 	p->se.slice			= 0;
 	p->se.custom_slice		= 0;
+	p->se.rel_deadline		= 0;
 	p->se.sched_delayed		= 0;
 	p->last_sleep_ts		= 0;
 	p->boost			= 0;
