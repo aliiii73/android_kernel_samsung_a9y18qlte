@@ -918,6 +918,7 @@ static void update_tg_load_avg(struct cfs_rq *cfs_rq, int force)
 #endif /* CONFIG_SMP */
 
 static void clear_buddies(struct cfs_rq *cfs_rq, struct sched_entity *se);
+static inline bool protect_slice(struct sched_entity *se);
 
 static bool update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
