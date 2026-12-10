@@ -584,7 +584,7 @@ static u64 avg_vruntime(struct cfs_rq *cfs_rq)
 			avg -= load - 1;
 		avg = div_s64(avg, load);
 	}
-	return cfs_rq->zero_vruntime + avg;
+	return cfs_rq->min_vruntime + avg;
 }
 
 static int entity_eligible(struct cfs_rq *cfs_rq, struct sched_entity *se)
@@ -604,10 +604,15 @@ static int entity_eligible(struct cfs_rq *cfs_rq, struct sched_entity *se)
 static u64 __update_min_vruntime(struct cfs_rq *cfs_rq, u64 vruntime)
 {
 	u64 min_vruntime = cfs_rq->min_vruntime;
+	/*
+	 * open coded max_vruntime() to allow updating avg_vruntime
+	 */
 	s64 delta = (s64)(vruntime - min_vruntime);
 
-	if (delta > 0)
+	if (delta > 0) {
+		avg_vruntime_update(cfs_rq, delta);
 		min_vruntime = vruntime;
+	}
 
 	return min_vruntime;
 }
@@ -635,19 +640,6 @@ static void update_min_vruntime(struct cfs_rq *cfs_rq)
 	smp_wmb();
 	cfs_rq->min_vruntime_copy = cfs_rq->min_vruntime;
 #endif
-}
-
-/*
- * Keep the EEVDF average-time accumulator independent from the monotonic
- * CFS min_vruntime. This is the v6.18 zero_vruntime scheme.
- */
-static void update_zero_vruntime(struct cfs_rq *cfs_rq)
-{
-	u64 vruntime = avg_vruntime(cfs_rq);
-	s64 delta = (s64)(vruntime - cfs_rq->zero_vruntime);
-
-	avg_vruntime_update(cfs_rq, delta);
-	cfs_rq->zero_vruntime = vruntime;
 }
 
 static u64 min_deadline_compute(struct sched_entity *se)
@@ -679,7 +671,6 @@ static void __enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 	bool leftmost = true;
 
 	avg_vruntime_add(cfs_rq, se);
-	update_zero_vruntime(cfs_rq);
 	se->min_deadline = se->deadline;
 	while (*link) {
 		parent = *link;
@@ -703,7 +694,6 @@ static void __dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
 	rb_erase_augmented_cached(&se->run_node, &cfs_rq->tasks_timeline,
 				  &min_deadline_cb);
 	avg_vruntime_sub(cfs_rq, se);
-	update_zero_vruntime(cfs_rq);
 }
 
 struct sched_entity *__pick_first_entity(struct cfs_rq *cfs_rq)
@@ -929,17 +919,20 @@ static void update_tg_load_avg(struct cfs_rq *cfs_rq, int force)
 
 static void clear_buddies(struct cfs_rq *cfs_rq, struct sched_entity *se);
 
-static void update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
+static bool update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
 	if ((s64)(se->vruntime - se->deadline) < 0)
-		return;
+		return false;
+
+	/*
+	 * The request size is independent of task weight; the virtual
+	 * deadline is scaled by calc_delta_fair().
+	 */
 	if (!se->custom_slice)
 		se->slice = sysctl_sched_base_slice;
+
 	se->deadline = se->vruntime + calc_delta_fair(se->slice, se);
-	if (cfs_rq->nr_running > 1) {
-		resched_curr(rq_of(cfs_rq));
-		clear_buddies(cfs_rq, se);
-	}
+	return true;
 }
 
 /*
@@ -948,8 +941,10 @@ static void update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
 static void update_curr(struct cfs_rq *cfs_rq)
 {
 	struct sched_entity *curr = cfs_rq->curr;
-	u64 now = rq_clock_task(rq_of(cfs_rq));
+	struct rq *rq = rq_of(cfs_rq);
+	u64 now = rq_clock_task(rq);
 	u64 delta_exec;
+	bool resched;
 
 	if (unlikely(!curr))
 		return;
@@ -967,7 +962,7 @@ static void update_curr(struct cfs_rq *cfs_rq)
 	schedstat_add(cfs_rq->exec_clock, delta_exec);
 
 	curr->vruntime += calc_delta_fair(delta_exec, curr);
-	update_deadline(cfs_rq, curr);
+	resched = update_deadline(cfs_rq, curr);
 	update_min_vruntime(cfs_rq);
 
 	if (entity_is_task(curr)) {
@@ -979,6 +974,14 @@ static void update_curr(struct cfs_rq *cfs_rq)
 	}
 
 	account_cfs_rq_runtime(cfs_rq, delta_exec);
+
+	if (cfs_rq->nr_running == 1)
+		return;
+
+	if (resched || !protect_slice(curr)) {
+		resched_curr(rq);
+		clear_buddies(cfs_rq, curr);
+	}
 }
 
 static void update_curr_fair(struct rq *rq)
@@ -3058,6 +3061,7 @@ static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
 		place_entity(cfs_rq, se, 0);
 		if (queued)
 			__enqueue_entity(cfs_rq, se);
+		update_min_vruntime(cfs_rq);
 	}
 }
 
@@ -4247,7 +4251,7 @@ static u64 ineligible_vruntime(struct cfs_rq *cfs_rq)
 		avg = div_s64(avg, load);
 	}
 
-	return cfs_rq->zero_vruntime + avg;
+	return cfs_rq->min_vruntime + avg;
 }
 
 static inline bool protect_slice(struct sched_entity *se)
@@ -8587,17 +8591,6 @@ static void yield_task_fair(struct rq *rq)
 	}
 
 	set_skip_buddy(se);
-
-	/*
-	 * Yielding forfeits the outstanding request when the entity is owed
-	 * service. This prevents a yielded task from retaining its old EEVDF
-	 * deadline and immediately winning the next selection.
-	 */
-	if (entity_eligible(cfs_rq, se)) {
-		se->vruntime = se->deadline;
-		se->deadline += calc_delta_fair(se->slice, se);
-		update_min_vruntime(cfs_rq);
-	}
 }
 
 static bool yield_to_task_fair(struct rq *rq, struct task_struct *p, bool preempt)
@@ -12488,7 +12481,6 @@ void init_cfs_rq(struct cfs_rq *cfs_rq)
 	cfs_rq->tasks_timeline = RB_ROOT_CACHED;
 	cfs_rq->avg_vruntime = 0;
 	cfs_rq->avg_load = 0;
-	cfs_rq->zero_vruntime = (u64)(-(1LL << 20));
 	cfs_rq->min_vruntime = (u64)(-(1LL << 20));
 #ifndef CONFIG_64BIT
 	cfs_rq->min_vruntime_copy = cfs_rq->min_vruntime;
