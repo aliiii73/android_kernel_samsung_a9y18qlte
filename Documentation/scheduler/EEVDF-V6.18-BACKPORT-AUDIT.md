@@ -16,14 +16,14 @@ The existing 4.19 CFS hierarchy, WALT, PELT, schedtune, EAS, CFS bandwidth and A
 ## Existing EEVDF integration retained
 
 - Eligibility based on the weighted average virtual time.
-- EEVDF entity selection with the existing 4.19-compatible augmented RB-tree implementation.
+- EEVDF entity selection using the v6.18-style eligibility walk and subtree `min_vruntime` augmentation, adapted to the 4.19 augmented-RB-tree API.
 - Per-entity request slices, custom slice support, slice protection, and `PREEMPT_SHORT`.
 - Existing WALT wakeup-placement adjustments and WALT/PELT accounting compatibility.
 - Existing delayed-dequeue implementation remains in source. The build profile for this candidate disables `DELAY_DEQUEUE` due to prior device boot failures; `DELAY_ZERO` remains enabled.
 
 ## Deliberately not transplanted verbatim
 
-- The newer upstream `min_slice` augmented-tree and full cgroup propagation path. This 4.19 tree retains its existing `min_deadline` augmentation; the shortest-slice helper scans the local entity tree on selection/protection paths. This is a compatibility/performance trade-off, not an assertion of exact v6.18 tree internals.
+- The upstream `min_slice` augmentation and full cgroup propagation path. The current backport retains a bounded local-tree scan in the shortest-slice helper on selection/protection paths. This is a compatibility/performance trade-off; the v6.18 subtree `min_vruntime` eligibility augmentation and picker are now ported.
 - The upstream fair-class and runqueue reorganization introduced after the 4.19 scheduler architecture, including single-runqueue changes. Those are not required to obtain EEVDF and would require a separate scheduler-wide redesign.
 - Newer fair-server, proxy-execution and core-scheduling dependencies that do not map directly onto this device tree.
 
