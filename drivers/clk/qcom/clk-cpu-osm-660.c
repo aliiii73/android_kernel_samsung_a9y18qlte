@@ -26,6 +26,7 @@
 #include <linux/uaccess.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
+#include <linux/sysfs.h>
 #include <soc/qcom/scm.h>
 #include <dt-bindings/clock/qcom,cpu-osm.h>
 
@@ -847,6 +848,70 @@ static struct clk_osm perfcl_clk = {
 	.cpu_reg_mask = 0x103,
 	.hw.init = &osm_clks_init[1],
 };
+
+/*
+ * Read-only OSM fuse/LUT diagnostics. Values are captured during probe;
+ * this interface never accesses or modifies clock, PLL, or voltage registers.
+ */
+static u32 pwrcl_efuse_raw;
+static u32 perfcl_efuse_raw;
+static u32 pwrcl_speedbin;
+static u32 perfcl_speedbin;
+static int pwrcl_pvs_ver;
+static int perfcl_pvs_ver;
+static bool pwrcl_efuse_valid;
+static bool perfcl_efuse_valid;
+
+static ssize_t osm_bin_info_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	int len = 0;
+	int i;
+
+	(void)dev;
+	(void)attr;
+
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"pwrcl_efuse_valid=%u\npwrcl_efuse_raw=0x%08x\n"
+		"pwrcl_speedbin=%u\npwrcl_pvs_ver=%d\n"
+		"pwrcl_lut=qcom,pwrcl-speedbin%u-v%d\n"
+		"pwrcl_num_entries=%u\n",
+		pwrcl_efuse_valid, pwrcl_efuse_raw, pwrcl_speedbin,
+		pwrcl_pvs_ver, pwrcl_speedbin, pwrcl_pvs_ver,
+		pwrcl_clk.num_entries);
+
+	for (i = 0; i < pwrcl_clk.num_entries && len < PAGE_SIZE; i++) {
+		struct osm_entry *e = &pwrcl_clk.osm_table[i];
+
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+			"pwrcl_opp[%d]=freq:%ld,open_loop_uv:%u,corner:%u,"
+			"freq_data:0x%08x,override:0x%08x,spare:0x%08x\n",
+			i, e->frequency, e->open_loop_volt, e->virtual_corner,
+			e->freq_data, e->override_data, e->spare_data);
+	}
+
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"perfcl_efuse_valid=%u\nperfcl_efuse_raw=0x%08x\n"
+		"perfcl_speedbin=%u\nperfcl_pvs_ver=%d\n"
+		"perfcl_lut=qcom,perfcl-speedbin%u-v%d\n"
+		"perfcl_num_entries=%u\n",
+		perfcl_efuse_valid, perfcl_efuse_raw, perfcl_speedbin,
+		perfcl_pvs_ver, perfcl_speedbin, perfcl_pvs_ver,
+		perfcl_clk.num_entries);
+
+	for (i = 0; i < perfcl_clk.num_entries && len < PAGE_SIZE; i++) {
+		struct osm_entry *e = &perfcl_clk.osm_table[i];
+
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+			"perfcl_opp[%d]=freq:%ld,open_loop_uv:%u,corner:%u,"
+			"freq_data:0x%08x,override:0x%08x,spare:0x%08x\n",
+			i, e->frequency, e->open_loop_volt, e->virtual_corner,
+			e->freq_data, e->override_data, e->spare_data);
+	}
+
+	return len;
+}
+static DEVICE_ATTR_RO(osm_bin_info);
 
 static struct clk_hw *osm_qcom_clk_hws[] = {
 	[SYS_APCSAUX_CLK_GCC] = &sys_apcsaux_clk_gcc.hw,
@@ -3182,8 +3247,12 @@ static int clk_cpu_osm_driver_probe(struct platform_device *pdev)
 	if (pwrcl_clk.vbases[EFUSE_BASE]) {
 		/* Multiple speed-bins are supported */
 		pte_efuse = readl_relaxed(pwrcl_clk.vbases[EFUSE_BASE]);
-		speedbin = ((pte_efuse >> PWRCL_EFUSE_SHIFT) &
-						    PWRCL_EFUSE_MASK);
+		pwrcl_efuse_raw = pte_efuse;
+		pwrcl_speedbin = (pte_efuse >> PWRCL_EFUSE_SHIFT) &
+				 PWRCL_EFUSE_MASK;
+		pwrcl_pvs_ver = pvs_ver;
+		pwrcl_efuse_valid = true;
+		speedbin = pwrcl_speedbin;
 		snprintf(pwrclspeedbinstr, ARRAY_SIZE(pwrclspeedbinstr),
 			 "qcom,pwrcl-speedbin%d-v%d", speedbin, pvs_ver);
 	}
@@ -3201,8 +3270,12 @@ static int clk_cpu_osm_driver_probe(struct platform_device *pdev)
 	if (perfcl_clk.vbases[EFUSE_BASE]) {
 		/* Multiple speed-bins are supported */
 		pte_efuse = readl_relaxed(perfcl_clk.vbases[EFUSE_BASE]);
-		speedbin = ((pte_efuse >> PERFCL_EFUSE_SHIFT) &
-							PERFCL_EFUSE_MASK);
+		perfcl_efuse_raw = pte_efuse;
+		perfcl_speedbin = (pte_efuse >> PERFCL_EFUSE_SHIFT) &
+				  PERFCL_EFUSE_MASK;
+		perfcl_pvs_ver = pvs_ver;
+		perfcl_efuse_valid = true;
+		speedbin = perfcl_speedbin;
 		snprintf(perfclspeedbinstr, ARRAY_SIZE(perfclspeedbinstr),
 			 "qcom,perfcl-speedbin%d-v%d", speedbin, pvs_ver);
 	}
@@ -3407,6 +3480,13 @@ static int clk_cpu_osm_driver_probe(struct platform_device *pdev)
 	}
 
 	populate_opp_table(pdev);
+
+	rc = device_create_file(&pdev->dev, &dev_attr_osm_bin_info);
+	if (rc)
+		dev_warn(&pdev->dev,
+			 "Unable to create read-only OSM diagnostics sysfs file, rc=%d\n",
+			 rc);
+
 	populate_debugfs_dir(&pwrcl_clk);
 	populate_debugfs_dir(&perfcl_clk);
 
