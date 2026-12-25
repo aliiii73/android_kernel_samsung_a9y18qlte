@@ -1324,4 +1324,7 @@ config SEC_SND_ADAPTATION
 	help
 		To add support for Samsung ADSP solution
 
+# DBMDx
+source "sound/soc/codecs/dbmdx/Kconfig"
+
 endmenu

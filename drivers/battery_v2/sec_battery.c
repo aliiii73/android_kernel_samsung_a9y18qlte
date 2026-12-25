@@ -5430,10 +5430,15 @@ ssize_t sec_bat_store_attrs(
 
 			/* do not charge off without cable type, since wdt could be expired */
 			if(x) {
+				bool disabled = battery->current_event & SEC_BAT_CURRENT_EVENT_CHARGE_DISABLE;
+
 				/* clear this event every time in case wrong hmt control*/
 				sec_bat_set_current_event(battery, 0, SEC_BAT_CURRENT_EVENT_CHARGE_DISABLE);
 				/* No charging when FULL & NONE */
-				if(!is_nocharge_type(battery->cable_type) &&
+				if(disabled && !is_nocharge_type(battery->cable_type) &&
+#if defined(CONFIG_BATTERY_SWELLING)
+					!battery->swelling_mode &&
+#endif
 					(battery->status != POWER_SUPPLY_STATUS_FULL) &&
 					(battery->status != POWER_SUPPLY_STATUS_NOT_CHARGING)) {
 					sec_bat_set_charge(battery, SEC_BATTERY_CHARGING_1ST);
@@ -5446,6 +5451,8 @@ ssize_t sec_bat_store_attrs(
 				dev_info(battery->dev,
 						"%s: Wrong HMT control \n", __func__);
 
+			wake_lock(&battery->monitor_wake_lock);
+			queue_delayed_work(battery->monitor_wqueue, &battery->monitor_work, 0);
 			ret = count;
 #else
 			dev_info(battery->dev,
@@ -6427,6 +6434,10 @@ static int sec_bat_get_property(struct power_supply *psy,
 			} else
 #endif
 				val->intval = battery->status;
+
+			if ((battery->current_event & SEC_BAT_CURRENT_EVENT_CHARGE_DISABLE) &&
+			    val->intval == POWER_SUPPLY_STATUS_CHARGING)
+				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		}
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:

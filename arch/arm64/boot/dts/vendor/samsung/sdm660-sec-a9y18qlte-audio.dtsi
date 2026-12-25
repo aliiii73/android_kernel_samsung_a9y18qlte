@@ -174,10 +174,96 @@
 		pinctrl-1 = <&earjack_det_sus &earjack_switch_sus>;
 	};
 
-	/*
-	 * 4.19: the DSPG DBMD4 voice wakeup chip (spi_8 + dbmdx nodes) is
-	 * not ported; the ROM uses QTI's sound trigger instead.
-	 */
+	spi_8: spi@c1b8000 {
+		compatible = "qcom,spi-qup-v2";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		reg-names = "spi_physical", "spi_bam_physical";
+		reg = <0x0c1b8000 0x600>, <0x0c184000 0x1f000>;
+		interrupt-names = "spi_irq", "spi_bam_irq";
+		interrupts = <GIC_SPI 104 IRQ_TYPE_NONE>,
+			     <GIC_SPI 239 IRQ_TYPE_NONE>;
+		spi-max-frequency = <50000000>;
+		qcom,use-bam;
+		qcom,ver-reg-exists;
+		qcom,bam-consumer-pipe-index = <10>;
+		qcom,bam-producer-pipe-index = <11>;
+		qcom,master-id = <84>;
+		qcom,use-pinctrl;
+		pinctrl-names = "spi_default", "spi_sleep";
+		pinctrl-0 = <&spi_8_active>;
+		pinctrl-1 = <&spi_8_sleep>;
+		clock-names = "iface_clk", "core_clk";
+		clocks = <&clock_gcc GCC_BLSP2_AHB_CLK>,
+			 <&clock_gcc GCC_BLSP2_QUP4_SPI_APPS_CLK>;
+		status = "okay";
+
+		dbmd4_spi: dbmd4_interface@0 {
+			compatible = "dspg,dbmd4-spi";
+			reg = <0>;
+			spi-max-frequency = <1000000>;
+			read-chunk-size = <0x2000>;
+			write-chunk-size = <0x40000>;
+			qcom,spiop-read = <0x3 0x3 0x0 0x0 0x0>;
+			qcom,spiop-readseq = <0x3 0x3 0x0 0x0 0x0>;
+			qcom,spiop-queryid = <0x90 0x3 0x0 0x0 0x0>;
+			qcom,spiop-pprog = <0x2 0x2 0x0 0x0 0x0>;
+			qcom,spiop-wenable = <0x6 0x0 0x0 0x0 0x0>;
+			qcom,spiop-readst = <0x5 0x0 0x0 0x0 0x0>;
+			qcom,spiop-erase = <0x20 0x2 0x0 0xa 0x1e>;
+			qcom,spi-busy-mask = <0x1>;
+			qcom,spi-page-size = <0x256>;
+			qcom,spi-erase-size = <0x4096>;
+		};
+	};
+
+	dbmdx_event {
+		compatible = "samsung,dbmdx-event";
+	};
+
+	dbmdx-snd-soc-platform {
+		compatible = "dspg,dbmdx-snd-soc-platform";
+	};
+
+	snd-dbmdx-mach-drv {
+		compatible = "dspg,snd-dbmdx-mach-drv";
+	};
+
+	dbmdx {
+		compatible = "dspg,dbmdx-codec";
+		sv-gpio = <&tlmm 25 0>;
+		wakeup-gpio = <&pm660_gpios 11 0>;
+		reset-gpio = <&expander_gpios 10 0>;
+		auto_buffering = <1>;
+		cmd-interface = <&dbmd4_spi>;
+		feature-va;
+		va-firmware-name = "dbmd4_va_fw.bin";
+		va-config = <0x80000000 0x80000000 0x80000000 0x80290020
+			     0x802210e0 0x80158f8f 0x801b0020 0x801a0011
+			     0x80230001 0x80108017 0x8aab0040 0x800c7530
+			     0x80000000 0x80000000 0x80000000>;
+		va-speeds = <0x0 0x70800 0x0 0xea600 0x0 0x1e8480
+			     0x0 0x493e00 0x0 0x2dc6c0 0x0 0x493e00>;
+		va-mic-config = <0xf041 0x5044 0x28>;
+		va-mic-mode = <0>;
+		master-clk-rate = <0x8000>;
+		firmware_id = <0xdbd4>;
+		use_gpio_for_wakeup = <1>;
+		wakeup_set_value = <0>;
+		auto_detection = <1>;
+		detection_buffer_channels = <0>;
+		min_samples_chunk_size = <0x80>;
+		pcm_streaming_mode = <1>;
+		boot_options = <0x200>;
+		send_uevent_after_buffering = <0>;
+		detection_after_buffering = <0>;
+		va_backlog_length = <0x70a>;
+		va_backlog_length_okg = <0x3e8>;
+		send_uevent_on_detection = <1>;
+		amodel_options = <0x1b>;
+		digital_mic_digital_gain = <0x64>;
+		analog_mic_analog_gain = <6>;
+	};
 };
 
 &pmic_analog_codec {
